@@ -1,4 +1,5 @@
 const jwt = require('jsonwebtoken');
+const { getJwtSecret } = require('../config');
 
 const auth = (req, res, next) => {
   const token = req.header('x-auth-token');
@@ -6,8 +7,18 @@ const auth = (req, res, next) => {
     return res.status(401).json({ message: 'No token, authorization denied' });
   }
 
+  // A missing secret is a server misconfiguration, not a bad token: report it
+  // as a 500 instead of telling the client their token is invalid.
+  let secret;
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    secret = getJwtSecret();
+  } catch (err) {
+    console.error('Auth configuration error:', err.message);
+    return res.status(500).json({ message: 'An internal server error occurred' });
+  }
+
+  try {
+    const decoded = jwt.verify(token, secret);
     req.user = decoded.user;
     next();
   } catch (err) {
@@ -23,7 +34,7 @@ auth.optional = (req, res, next) => {
   const token = req.header('x-auth-token');
   if (token) {
     try {
-      req.user = jwt.verify(token, process.env.JWT_SECRET).user || null;
+      req.user = jwt.verify(token, getJwtSecret()).user || null;
     } catch (err) {
       // Treat as anonymous
     }

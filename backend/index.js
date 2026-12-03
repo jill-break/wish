@@ -1,5 +1,16 @@
 require('dotenv').config();
 const mongoose = require('mongoose');
+const { getJwtSecret } = require('./config');
+
+// Fail fast: refuse to start without a JWT secret rather than booting a server
+// that cannot issue or verify tokens.
+try {
+  getJwtSecret();
+} catch (err) {
+  console.error(`FATAL: ${err.message}. Set it in the environment or in backend/.env and restart.`);
+  process.exit(1);
+}
+
 const app = require('./app');
 
 const PORT = process.env.PORT || 5000;
