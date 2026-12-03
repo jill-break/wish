@@ -27,11 +27,15 @@
     git clone https://github.com/jill-break/wish.git
     cd wish
     ```
-2.  **Start the platform**:
+2.  **Set a JWT secret** (the backend refuses to start without one):
+    ```bash
+    echo "JWT_SECRET=$(openssl rand -hex 32)" > .env
+    ```
+3.  **Start the platform**:
     ```bash
     docker-compose up --build -d
     ```
-3.  **Spread the joy**: Access the app at [http://localhost:5000](http://localhost:5000).
+4.  **Spread the joy**: Access the app at [http://localhost:5000](http://localhost:5000).
 
 ## 🧑‍💻 Development Setup
 
@@ -39,6 +43,8 @@
     ```bash
     cd backend
     npm install
+    echo "MONGO_URI=mongodb://localhost:27017/mywish" > .env
+    echo "JWT_SECRET=$(openssl rand -hex 32)" >> .env
     npm start
     ```
 2.  **Frontend**: The backend automatically serves the frontend at the root port. For static serving, you can use `npx serve -s frontend`.
