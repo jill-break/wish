@@ -210,6 +210,16 @@ h2 {
   background: #0f4024;
 }
 
+.grant-wish-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.grant-error {
+  color: #b00020;
+  margin-top: 0.75rem;
+}
+
 footer {
   text-align: center;
   padding: 3rem 0;
