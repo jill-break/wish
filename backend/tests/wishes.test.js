@@ -1,5 +1,6 @@
 const request = require('supertest');
 const mongoose = require('mongoose');
+const jwt = require('jsonwebtoken');
 const app = require('../app');
 const Wish = require('../models/Wish');
 const db = require('./helpers/db');
@@ -107,6 +108,114 @@ describe('GET /api/wishes', () => {
     for (const wish of res.body) {
       expect(Object.keys(wish.user).sort()).toEqual(['_id', 'name']);
     }
+  });
+
+  describe('private fields (contactInfo, grantor)', () => {
+    let alice; // owns both wishes
+    let bob; // grants the bicycle
+    let carol; // unrelated signed-in user
+    let bikeId;
+    let puppyId;
+
+    const list = (token) => {
+      const req = request(app).get('/api/wishes');
+      return token ? req.set('x-auth-token', token) : req;
+    };
+    const byId = (res, id) => res.body.find((w) => w._id === id);
+
+    beforeEach(async () => {
+      alice = await createUser('Alice');
+      bob = await createUser('Bob');
+      carol = await createUser('Carol');
+      bikeId = (await createWish(alice.token)).body._id;
+      puppyId = (await createWish(alice.token, { ...sampleWish, title: 'A Puppy' })).body._id;
+      expect((await grant(bikeId, bob.token)).status).toBe(200);
+    });
+
+    it('hides contactInfo and grantor from unauthenticated requests', async () => {
+      const res = await list();
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveLength(2);
+      for (const wish of res.body) {
+        expect(wish).not.toHaveProperty('contactInfo');
+        expect(wish).not.toHaveProperty('grantor');
+      }
+      expect(JSON.stringify(res.body)).not.toContain(sampleWish.contactInfo);
+      // The public granted flag is still exposed so the UI can filter
+      expect(byId(res, bikeId).granted).toBe(true);
+      expect(byId(res, puppyId).granted).toBe(false);
+    });
+
+    it.each([
+      ['a malformed token', 'not-a-jwt'],
+      ['a token signed with the wrong secret', jwt.sign({ user: { id: 'x' } }, 'wrong-secret')],
+      ['an expired token', null],
+    ])('treats %s as anonymous instead of failing', async (_label, token) => {
+      const badToken =
+        token ?? jwt.sign({ user: { id: alice.id } }, process.env.JWT_SECRET, { expiresIn: -10 });
+      const res = await list(badToken);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveLength(2);
+      for (const wish of res.body) {
+        expect(wish).not.toHaveProperty('contactInfo');
+        expect(wish).not.toHaveProperty('grantor');
+      }
+    });
+
+    it('hides contactInfo and grantor from a signed-in user who is not a party to the wish', async () => {
+      const res = await list(carol.token);
+
+      expect(res.status).toBe(200);
+      for (const wish of res.body) {
+        expect(wish).not.toHaveProperty('contactInfo');
+        expect(wish).not.toHaveProperty('grantor');
+      }
+    });
+
+    it('shows the owner their own contactInfo and who granted their wish', async () => {
+      const res = await list(alice.token);
+
+      const bike = byId(res, bikeId);
+      expect(bike.contactInfo).toBe(sampleWish.contactInfo);
+      expect(bike.grantor).toEqual({ _id: bob.id, name: 'Bob' });
+
+      const puppy = byId(res, puppyId);
+      expect(puppy.contactInfo).toBe(sampleWish.contactInfo);
+      expect(puppy.grantor).toBeNull();
+    });
+
+    it('shows the grantor contactInfo only for the wish they granted', async () => {
+      const res = await list(bob.token);
+
+      const bike = byId(res, bikeId);
+      expect(bike.contactInfo).toBe(sampleWish.contactInfo);
+      expect(bike.grantor).toEqual({ _id: bob.id, name: 'Bob' });
+
+      const puppy = byId(res, puppyId);
+      expect(puppy).not.toHaveProperty('contactInfo');
+      expect(puppy).not.toHaveProperty('grantor');
+    });
+
+    it("does not reveal another user's private fields to a wish owner", async () => {
+      const bobsId = (await createWish(bob.token, { ...sampleWish, contactInfo: 'bob@example.com' }))
+        .body._id;
+
+      const res = await list(alice.token);
+
+      const bobs = byId(res, bobsId);
+      expect(bobs).not.toHaveProperty('contactInfo');
+      expect(bobs).not.toHaveProperty('grantor');
+      expect(JSON.stringify(res.body)).not.toContain('bob@example.com');
+    });
+
+    it('never exposes grantor email or password', async () => {
+      const res = await list(alice.token);
+      const { grantor } = byId(res, bikeId);
+
+      expect(Object.keys(grantor).sort()).toEqual(['_id', 'name']);
+    });
   });
 });
 
