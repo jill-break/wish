@@ -1,12 +1,46 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const Wish = require('../models/Wish');
+const auth = require('../middleware/auth');
 
-// Get all wishes
-router.get('/', async (req, res) => {
+// Shapes a wish for the public listing. Fields are allow-listed so anything
+// added to the schema later stays private until it is exposed here on purpose.
+// contactInfo and the grantor's identity are only included for the two parties
+// to the wish: its owner and the user who granted it.
+function toListItem(wish, viewerId) {
+  const item = {
+    _id: wish._id,
+    title: wish.title,
+    description: wish.description,
+    priceRange: wish.priceRange,
+    imageUrl: wish.imageUrl,
+    user: wish.user ? { _id: wish.user._id, name: wish.user.name } : null,
+    granted: wish.granted,
+    expectedDate: wish.expectedDate,
+    createdAt: wish.createdAt,
+  };
+
+  const isOwner = Boolean(viewerId && wish.user && wish.user._id.toString() === viewerId);
+  const isGrantor = Boolean(viewerId && wish.grantor && wish.grantor._id.toString() === viewerId);
+
+  if (isOwner || isGrantor) {
+    item.contactInfo = wish.contactInfo;
+    item.grantor = wish.grantor ? { _id: wish.grantor._id, name: wish.grantor.name } : null;
+  }
+
+  return item;
+}
+
+// Get all wishes (public; a valid token unlocks the viewer's own private details)
+router.get('/', auth.optional, async (req, res) => {
   try {
-    const wishes = await Wish.find().populate('user', 'name');
-    res.json(wishes);
+    const viewerId = req.user?.id ? String(req.user.id) : null;
+    const wishes = await Wish.find()
+      .populate('user', 'name')
+      .populate('grantor', 'name')
+      .lean();
+    res.json(wishes.map((wish) => toListItem(wish, viewerId)));
   } catch (err) {
     console.error('Fetch all wishes error:', err.message);
     res.status(500).json({ message: 'Error fetching wishes' });
@@ -14,7 +48,6 @@ router.get('/', async (req, res) => {
 });
 
 // Create a wish
-const auth = require('../middleware/auth');
 router.post('/', auth, async (req, res) => {
   const { title, description, priceRange, imageUrl, expectedDate, contactInfo } = req.body;
   try {
@@ -51,7 +84,12 @@ router.patch('/:id/grant', auth, async (req, res) => {
   try {
     const wishId = req.params.id;
     const userId = req.user.id;
-    
+
+    // Reject malformed IDs up front; otherwise mongoose throws a CastError (500)
+    if (!mongoose.isObjectIdOrHexString(wishId)) {
+      return res.status(400).json({ message: 'Invalid wish ID' });
+    }
+
     console.log(`Attempting to grant wish: ${wishId} by user: ${userId}`);
 
     // Atomic update: only update if not granted and not owned by the user
