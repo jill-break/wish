@@ -41,6 +41,10 @@ const apiService = {
   // Wishes
   getWishes: async () => {
     const res = await fetch(`${API_URL}/wishes`);
+    if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        throw new Error(errorData.message || 'Failed to fetch wishes');
+    }
     return res.json();
   },
 
@@ -88,7 +92,9 @@ const apiService = {
         // Fallback to text or generic error
         if (errorText.length < 100) errorMessage = errorText || errorMessage;
       }
-      throw new Error(errorMessage);
+      const error = new Error(errorMessage);
+      error.status = res.status;
+      throw error;
     }
     
     return res.json();

@@ -108,3 +108,21 @@ footer {
     width: 100%;
     bottom: 0;
 }
+
+/* Grant action states */
+.grant-wish-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.grant-status:empty {
+    display: none;
+}
+
+.grant-status.success {
+    color: #2e7d32;
+}
+
+.grant-status.error {
+    color: #c62828;
+}
