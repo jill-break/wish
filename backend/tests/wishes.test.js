@@ -4,6 +4,7 @@ const jwt = require('jsonwebtoken');
 const app = require('../app');
 const Wish = require('../models/Wish');
 const db = require('./helpers/db');
+const { resetAllRateLimits } = require('../middleware/rateLimit');
 
 process.env.JWT_SECRET = 'test-secret';
 
@@ -18,6 +19,7 @@ const sampleWish = {
 
 beforeAll(db.connect);
 afterEach(db.clear);
+afterEach(resetAllRateLimits);
 afterAll(db.disconnect);
 
 // Registers a user through the API and returns { id, token }.

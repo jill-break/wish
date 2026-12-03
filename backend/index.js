@@ -1,4 +1,15 @@
 require('dotenv').config();
+const { getJwtSecret } = require('./config/jwt');
+
+// Refuse to start without a signing secret rather than running a server that
+// cannot issue or check tokens.
+try {
+  getJwtSecret();
+} catch (err) {
+  console.error(`FATAL: ${err.message}. Set JWT_SECRET in the environment or backend/.env.`);
+  process.exit(1);
+}
+
 const mongoose = require('mongoose');
 const app = require('./app');
 
