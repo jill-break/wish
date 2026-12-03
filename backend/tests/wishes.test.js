@@ -1,5 +1,6 @@
 const request = require('supertest');
 const mongoose = require('mongoose');
+const jwt = require('jsonwebtoken');
 const app = require('../app');
 const Wish = require('../models/Wish');
 const db = require('./helpers/db');
@@ -86,8 +87,26 @@ describe('POST /api/wishes', () => {
 });
 
 describe('GET /api/wishes', () => {
+  const PUBLIC_KEYS = [
+    '_id',
+    'createdAt',
+    'description',
+    'expectedDate',
+    'granted',
+    'imageUrl',
+    'priceRange',
+    'title',
+    'user',
+  ];
+  const PRIVATE_KEYS = [...PUBLIC_KEYS, 'contactInfo', 'grantor'].sort();
+
+  const list = (token) => {
+    const req = request(app).get('/api/wishes');
+    return token ? req.set('x-auth-token', token) : req;
+  };
+
   it('returns an empty array when there are no wishes', async () => {
-    const res = await request(app).get('/api/wishes');
+    const res = await list();
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual([]);
@@ -99,7 +118,7 @@ describe('GET /api/wishes', () => {
     await createWish(alice.token);
     await createWish(bob.token, { ...sampleWish, title: 'A Puppy' });
 
-    const res = await request(app).get('/api/wishes');
+    const res = await list();
 
     expect(res.status).toBe(200);
     expect(res.body).toHaveLength(2);
@@ -107,6 +126,150 @@ describe('GET /api/wishes', () => {
     for (const wish of res.body) {
       expect(Object.keys(wish.user).sort()).toEqual(['_id', 'name']);
     }
+  });
+
+  describe('field visibility', () => {
+    let alice; // owner
+    let bob; // grantor
+    let carol; // unrelated signed-in user
+    let openId;
+    let grantedId;
+
+    const byId = (res, id) => res.body.find((w) => w._id === id);
+
+    beforeEach(async () => {
+      alice = await createUser('Alice');
+      bob = await createUser('Bob');
+      carol = await createUser('Carol');
+      openId = (await createWish(alice.token, { ...sampleWish, title: 'Open wish' })).body._id;
+      grantedId = (await createWish(alice.token, { ...sampleWish, title: 'Granted wish' })).body._id;
+      await grant(grantedId, bob.token);
+    });
+
+    it('never exposes contactInfo or the grantor to unauthenticated requests', async () => {
+      const res = await list();
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveLength(2);
+      for (const wish of res.body) {
+        expect(Object.keys(wish).sort()).toEqual(PUBLIC_KEYS);
+      }
+      // Belt and braces: the values must not appear anywhere in the payload.
+      expect(res.text).not.toContain(sampleWish.contactInfo);
+      expect(res.text).not.toContain(bob.id);
+      expect(res.text).not.toContain('Bob');
+    });
+
+    it('still tells unauthenticated requests which wishes are granted', async () => {
+      const res = await list();
+
+      expect(byId(res, openId).granted).toBe(false);
+      expect(byId(res, grantedId).granted).toBe(true);
+    });
+
+    it('hides contactInfo and the grantor from a signed-in user who is not a party to the wish', async () => {
+      const res = await list(carol.token);
+
+      expect(res.status).toBe(200);
+      for (const wish of res.body) {
+        expect(Object.keys(wish).sort()).toEqual(PUBLIC_KEYS);
+      }
+      expect(res.text).not.toContain(sampleWish.contactInfo);
+      expect(res.text).not.toContain(bob.id);
+    });
+
+    it('shows the owner their contactInfo and who granted their wish', async () => {
+      const res = await list(alice.token);
+
+      const granted = byId(res, grantedId);
+      expect(Object.keys(granted).sort()).toEqual(PRIVATE_KEYS);
+      expect(granted.contactInfo).toBe(sampleWish.contactInfo);
+      expect(granted.grantor).toEqual({ _id: bob.id, name: 'Bob' });
+
+      const open = byId(res, openId);
+      expect(open.contactInfo).toBe(sampleWish.contactInfo);
+      expect(open.grantor).toBeNull();
+    });
+
+    it('shows the grantor the contactInfo only for the wish they granted', async () => {
+      const res = await list(bob.token);
+
+      const granted = byId(res, grantedId);
+      expect(granted.contactInfo).toBe(sampleWish.contactInfo);
+      expect(granted.grantor).toEqual({ _id: bob.id, name: 'Bob' });
+
+      expect(Object.keys(byId(res, openId)).sort()).toEqual(PUBLIC_KEYS);
+    });
+
+    it('never includes user emails or password hashes, even for parties to the wish', async () => {
+      for (const token of [undefined, alice.token, bob.token, carol.token]) {
+        const res = await list(token);
+
+        expect(res.text).not.toContain('bob@example.com');
+        expect(res.text).not.toContain('password');
+        for (const wish of res.body) {
+          expect(Object.keys(wish.user).sort()).toEqual(['_id', 'name']);
+          if (wish.grantor) expect(Object.keys(wish.grantor).sort()).toEqual(['_id', 'name']);
+        }
+      }
+    });
+
+    it('treats a malformed token as anonymous instead of failing', async () => {
+      const res = await list('not-a-jwt');
+
+      expect(res.status).toBe(200);
+      for (const wish of res.body) {
+        expect(Object.keys(wish).sort()).toEqual(PUBLIC_KEYS);
+      }
+    });
+
+    it('treats a token signed with the wrong secret as anonymous', async () => {
+      const forged = jwt.sign({ user: { id: alice.id } }, 'wrong-secret');
+      const res = await list(forged);
+
+      expect(res.status).toBe(200);
+      for (const wish of res.body) {
+        expect(Object.keys(wish).sort()).toEqual(PUBLIC_KEYS);
+      }
+    });
+
+    it('treats an expired token as anonymous', async () => {
+      const expired = jwt.sign({ user: { id: alice.id } }, process.env.JWT_SECRET, { expiresIn: -10 });
+      const res = await list(expired);
+
+      expect(res.status).toBe(200);
+      for (const wish of res.body) {
+        expect(Object.keys(wish).sort()).toEqual(PUBLIC_KEYS);
+      }
+    });
+
+    it('does not leak wishes whose owner account no longer exists', async () => {
+      await mongoose.model('User').deleteOne({ _id: alice.id });
+
+      const res = await list();
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveLength(2);
+      for (const wish of res.body) {
+        expect(wish.user).toBeNull();
+        expect(wish).not.toHaveProperty('contactInfo');
+        expect(wish).not.toHaveProperty('grantor');
+      }
+    });
+  });
+
+  it('returns 500 with a generic message when the query fails', async () => {
+    const spy = jest.spyOn(Wish, 'find').mockImplementation(() => {
+      throw new Error('db down');
+    });
+    const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await list();
+
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({ message: 'Error fetching wishes' });
+    spy.mockRestore();
+    log.mockRestore();
   });
 });
 
