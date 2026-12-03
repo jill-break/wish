@@ -1,12 +1,33 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const Wish = require('../models/Wish');
+const optionalAuth = require('../middleware/optionalAuth');
+
+const sameId = (a, b) => a != null && b != null && a.toString() === b.toString();
+
+// Strips private fields from a wish unless the viewer is a party to it.
+// contactInfo and grantor details are visible only to the wish owner and to
+// the user who granted it; everyone else (including anonymous visitors) sees
+// the public fields and the `granted` flag.
+function toPublicWish(wish, viewerId) {
+  const isOwner = sameId(wish.user?._id, viewerId);
+  const isGrantor = sameId(wish.grantor?._id, viewerId);
+  if (isOwner || isGrantor) return wish;
+
+  const { contactInfo, grantor, ...publicWish } = wish;
+  return publicWish;
+}
 
 // Get all wishes
-router.get('/', async (req, res) => {
+router.get('/', optionalAuth, async (req, res) => {
   try {
-    const wishes = await Wish.find().populate('user', 'name');
-    res.json(wishes);
+    const wishes = await Wish.find()
+      .populate('user', 'name')
+      .populate('grantor', 'name')
+      .lean();
+    const viewerId = req.user?.id;
+    res.json(wishes.map((wish) => toPublicWish(wish, viewerId)));
   } catch (err) {
     console.error('Fetch all wishes error:', err.message);
     res.status(500).json({ message: 'Error fetching wishes' });
@@ -51,7 +72,12 @@ router.patch('/:id/grant', auth, async (req, res) => {
   try {
     const wishId = req.params.id;
     const userId = req.user.id;
-    
+
+    // Reject malformed IDs up front; otherwise mongoose throws a CastError (500)
+    if (!mongoose.isObjectIdOrHexString(wishId)) {
+      return res.status(400).json({ message: 'Invalid wish ID' });
+    }
+
     console.log(`Attempting to grant wish: ${wishId} by user: ${userId}`);
 
     // Atomic update: only update if not granted and not owned by the user
