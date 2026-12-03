@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const Wish = require('../models/Wish');
 
 // Get all wishes
@@ -51,7 +52,12 @@ router.patch('/:id/grant', auth, async (req, res) => {
   try {
     const wishId = req.params.id;
     const userId = req.user.id;
-    
+
+    // Reject malformed IDs up front; otherwise mongoose throws a CastError (500)
+    if (!mongoose.isObjectIdOrHexString(wishId)) {
+      return res.status(400).json({ message: 'Invalid wish ID' });
+    }
+
     console.log(`Attempting to grant wish: ${wishId} by user: ${userId}`);
 
     // Atomic update: only update if not granted and not owned by the user
